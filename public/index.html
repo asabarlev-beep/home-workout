@@ -5185,7 +5185,7 @@ async function renderTodayMenu(entries){
   box.querySelector('[data-mreset]').addEventListener('click', () => {
     showConfirm(`להחזיר את יום ${MENU_DAY_NAMES[dow]} לתפריט המקורי?`, 'השינויים שעשית בתפריט של היום הזה יימחקו. מה שכבר נרשם ביומן נשאר.', async () => {
       weekMenu[dow] = JSON.parse(JSON.stringify(WEEK_MENU[dow]));
-      await saveWeekMenu(); renderTodayMenu();
+      await saveWeekMenu(); syncLoggedMenu(dow, weekMenu[dow].map((m, i) => i));
     }, 'החזר');
   });
   box.querySelectorAll('[data-mq]').forEach(b => b.addEventListener('click', async () => {
@@ -5195,7 +5195,7 @@ async function renderTodayMenu(entries){
     if (q === q0) return;
     for (let k = 1; k <= 4; k++) it[k] = round1(it[k] * q / q0);
     if (q === 1) it.length = 5; else it[5] = q;
-    await saveWeekMenu(); renderTodayMenu();
+    await saveWeekMenu(); syncLoggedMenu(dow, [mi]);
   }));
   box.querySelectorAll('[data-mdel]').forEach(b => b.addEventListener('click', () => {
     const [mi, ii] = b.getAttribute('data-mdel').split('|').map(Number);
@@ -5203,7 +5203,7 @@ async function renderTodayMenu(entries){
     if (!it) return;
     showConfirm('להסיר מהתפריט?', `"${it[0]}" יוסר מ${day[mi].meal}.`, async () => {
       day[mi].items.splice(ii, 1);
-      await saveWeekMenu(); renderTodayMenu();
+      await saveWeekMenu(); syncLoggedMenu(dow, [mi]);
     }, 'הסר');
   }));
   box.querySelectorAll('[data-madd]').forEach(inp => inp.addEventListener('input', () => {
@@ -5222,10 +5222,36 @@ async function renderTodayMenu(entries){
         day[mi].items.push([f.name + unit, round1(f.calories), round1(f.protein), round1(f.carbs || 0), round1(f.fat || 0)]);
         await saveWeekMenu();
         showToast(`נוסף ל${day[mi].meal}: ${f.name}`);
-        renderTodayMenu();
+        syncLoggedMenu(dow, [mi]);
       });
     });
   }));
+}
+
+/* v1.76: a meal already logged on the open date follows the menu edit. Before, its entries were a copy made at "רשום",
+   so changing the menu (e.g. rice ×2¾) changed the menu card but not the day's calories. Only the open date changes —
+   earlier days keep what was logged. The logged time and the entries' place in the list stay. */
+async function syncLoggedMenu(dow, meals){
+  const data = await loadNutritionDay(nutritionDate);
+  const entries = data.entries || [];
+  let changed = false;
+  if (nutritionDate.getDay() === dow){
+    for (const i of meals){
+      const tag = dow + '|' + i;
+      const at = entries.findIndex(e => e.menu === tag);
+      if (at < 0) continue;
+      const time = entries[at].time;
+      const m = weekMenu[dow][i];
+      const fresh = (m ? m.items : []).map(it => ({ name: menuItemName(it), calories: it[1], protein: it[2], carbs: it[3], fat: it[4], time, menu: tag }));
+      const rest = entries.filter(e => e.menu !== tag);
+      const before = entries.slice(0, at).filter(e => e.menu !== tag).length;
+      rest.splice(before, 0, ...fresh);
+      data.entries = rest; entries.length = 0; entries.push(...rest);
+      changed = true;
+    }
+  }
+  if (changed){ await saveNutritionDay(nutritionDate, data); renderNutritionPanel(); }
+  else renderTodayMenu();
 }
 
 // v1.66: undo "רשום" — removes exactly the entries that meal added (tagged menu:'<dow>|<meal>') from the sheet's date
@@ -7383,8 +7409,8 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.75';
-const APP_VERSION_DATE = '23.11.2026';
+const APP_VERSION = '1.76';
+const APP_VERSION_DATE = '1.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
