@@ -5181,7 +5181,8 @@ async function renderTodayMenu(entries){
   const shopBtn = box.querySelector('[data-mshop]');
   if (shopBtn) shopBtn.addEventListener('click', openShop);
   if (!menuEditing) return;
-  box.querySelector('[data-mdone]').addEventListener('click', () => { menuEditing = false; renderTodayMenu(); });
+  // v1.77: "סיום עריכה" also brings every logged meal of the open date in line with the menu (fixes meals edited before v1.76)
+  box.querySelector('[data-mdone]').addEventListener('click', () => { menuEditing = false; syncLoggedMenu(dow, day.map((m, i) => i), true); });
   box.querySelector('[data-mreset]').addEventListener('click', () => {
     showConfirm(`להחזיר את יום ${MENU_DAY_NAMES[dow]} לתפריט המקורי?`, 'השינויים שעשית בתפריט של היום הזה יימחקו. מה שכבר נרשם ביומן נשאר.', async () => {
       weekMenu[dow] = JSON.parse(JSON.stringify(WEEK_MENU[dow]));
@@ -5231,7 +5232,7 @@ async function renderTodayMenu(entries){
 /* v1.76: a meal already logged on the open date follows the menu edit. Before, its entries were a copy made at "רשום",
    so changing the menu (e.g. rice ×2¾) changed the menu card but not the day's calories. Only the open date changes —
    earlier days keep what was logged. The logged time and the entries' place in the list stay. */
-async function syncLoggedMenu(dow, meals){
+async function syncLoggedMenu(dow, meals, onlyIfDifferent){
   const data = await loadNutritionDay(nutritionDate);
   const entries = data.entries || [];
   let changed = false;
@@ -5243,6 +5244,11 @@ async function syncLoggedMenu(dow, meals){
       const time = entries[at].time;
       const m = weekMenu[dow][i];
       const fresh = (m ? m.items : []).map(it => ({ name: menuItemName(it), calories: it[1], protein: it[2], carbs: it[3], fat: it[4], time, menu: tag }));
+      if (onlyIfDifferent){
+        const cur = entries.filter(e => e.menu === tag);
+        const same = cur.length === fresh.length && cur.every((e, k) => e.name === fresh[k].name && Number(e.calories) === Number(fresh[k].calories) && Number(e.protein) === Number(fresh[k].protein));
+        if (same) continue;
+      }
       const rest = entries.filter(e => e.menu !== tag);
       const before = entries.slice(0, at).filter(e => e.menu !== tag).length;
       rest.splice(before, 0, ...fresh);
@@ -7409,7 +7415,7 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.76';
+const APP_VERSION = '1.77';
 const APP_VERSION_DATE = '1.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
