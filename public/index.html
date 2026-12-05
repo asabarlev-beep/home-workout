@@ -1690,6 +1690,7 @@
       <button class="reset-btn" id="openWeekMenuBtn" style="text-align:right;"><i data-ic="apple"></i> התפריט של כל השבוע</button>
       <button class="reset-btn" id="openShopBtn" style="text-align:right;"><i data-ic="cart"></i> רשימת קניות לשבוע</button>
       <button class="reset-btn" id="openBreakBtn" style="text-align:right;"><i data-ic="pause"></i> הפסקה מאימונים — מחלה, טיפול, חופשה</button>
+      <button class="reset-btn" id="openDeloadBtn" style="text-align:right;"><i data-ic="down"></i> שבוע דילוד — חצי סטים, כ-10% פחות משקל</button>
       <button class="reset-btn" id="openBackupBtn" style="text-align:right;"><i data-ic="swap"></i> גיבוי וייבוא נתונים</button>
       <div id="appVersion" style="color:var(--muted);font-size:12px;text-align:center;margin-top:6px;"></div>
     </div>
@@ -1723,6 +1724,16 @@
       <button class="history-close" id="breakCloseBtn" aria-label="סגור"><i data-ic="x"></i></button>
     </div>
     <div id="breakBody" style="padding:16px 18px 30px"></div>
+  </div>
+</div>
+
+<div class="history-overlay" id="deloadOverlay">
+  <div class="history-panel">
+    <div class="history-head">
+      <h2>שבוע דילוד</h2>
+      <button class="history-close" id="deloadCloseBtn" aria-label="סגור"><i data-ic="x"></i></button>
+    </div>
+    <div id="deloadBody" style="padding:16px 18px 30px"></div>
   </div>
 </div>
 
@@ -2025,7 +2036,9 @@ function buildDays(overrides){
 
 const activeExercises = (day) => day.exercises.filter(e => !e.hidden);
 // sets for one exercise: its own count (ex.sets, set in edit mode) or the day's default
-const setsFor = (day, ex) => (ex && ex.sets >= 1) ? ex.sets : day.setsCount;
+const planSets = (day, ex) => (ex && ex.sets >= 1) ? ex.sets : day.setsCount;
+// v1.78: in a deload week every exercise gets half its planned sets, rounded up (4 → 2, 3 → 2)
+const setsFor = (day, ex) => { const n = planSets(day, ex); return deloadActive() ? Math.max(1, Math.ceil(n / 2)) : n; };
 
 /* ---------------- barbell weight per exercise ----------------
    ex.bar = weight of the empty bar in kg (0 = no bar). Weights are always logged as the total: bar + plates.
@@ -2491,7 +2504,7 @@ async function renderExercises(){
       ${editMode ? `<div class="ex-sets-row">
         <span>סטים לתרגיל${ex.sets >= 1 ? '' : ' (כמו כל היום)'}:</span>
         <button class="icon-btn" data-action="setsminus" data-ex="${ex.id}" aria-label="פחות סטים">−</button>
-        <b>${setsFor(day, ex)}</b>
+        <b>${planSets(day, ex)}</b>
         <button class="icon-btn" data-action="setsplus" data-ex="${ex.id}" aria-label="יותר סטים">+</button>
       </div>` : ''}
       <div class="card-summary" data-upcoming="${esc(upcomingSummary(setsFor(day, ex), lastForEx))}"></div>
@@ -2955,7 +2968,7 @@ function datedLasts(data, log, setsCount){
   const best = {}; // exId -> { date, rec }
   const consider = (exId, dateStr, rec) => {
     const d = parseHeDate(dateStr);
-    if (!d || !rec || !(rec.sets || []).some(hasSetData)) return;
+    if (!d || isDeloadDate(d) || !rec || !(rec.sets || []).some(hasSetData)) return; // v1.78: a deload session is not "last time"
     if (!best[exId] || d > best[exId].date) best[exId] = { date: d, rec };
   };
   (data.history || []).forEach(sess => Object.entries(sess.exercises || {}).forEach(([exId, r]) => consider(exId, sess.date, normalizeExRecord(r))));
@@ -3132,7 +3145,7 @@ async function addExercise(dayKey, name, target, muscle){
 async function changeExerciseSets(dayKey, exId, delta){
   const day = DAYS.find(d => d.key === dayKey);
   const ex = day.exercises.find(e => e.id === exId);
-  const n = Math.min(8, Math.max(1, setsFor(day, ex) + delta));
+  const n = Math.min(8, Math.max(1, planSets(day, ex) + delta));
   if (n === day.setsCount) delete ex.sets; else ex.sets = n;
   await saveOverrides();
   renderExercises();
@@ -3307,6 +3320,7 @@ async function saveWorkout(){
   });
 
   const session = { date: dateStr, exercises: exercisesData };
+  if (deloadActive()) session.deload = true;
   data.history = data.history || [];
   const earlier = data.history[0] && data.history[0].date === dateStr ? data.history[0] : null;
   if (earlier){
@@ -3348,7 +3362,9 @@ function showWorkoutSummary(day, session, previous, newPRs, secs){
   const sets = workSets(session);
   const mins = Math.round(secs / 60);
   let cmp = '';
-  if (previous){
+  const dl = !!session.deload;
+  if (dl) cmp = '<div class="sum-cmp" style="color:var(--muted)">🔻 אימון דילוד — נפח נמוך בכוונה, לא נמדד מול הפעם הקודמת</div>';
+  else if (previous){
     const pv = computeSessionVolume(previous, day);
     if (pv > 0){
       const pct = Math.round((vol - pv) / pv * 100);
@@ -3357,6 +3373,7 @@ function showWorkoutSummary(day, session, previous, newPRs, secs){
   }
   const improved = [], nextUp = [], nextDown = [];
   activeExercises(day).forEach(ex => {
+    if (dl) return; // a deload session: no "improved" and no next-weight advice
     const rec = normalizeExRecord(session.exercises[ex.id]);
     const cur = (rec && rec.sets || []).filter(x => x && !x.warmup && x.weight != null);
     if (!cur.length) return;
@@ -3388,7 +3405,8 @@ function showWorkoutSummary(day, session, previous, newPRs, secs){
     <div class="sum-sec">בפעם הבאה</div>
     ${nextUp.length ? `<div class="why" style="color:var(--muted);font-size:13px;margin-bottom:6px">הגעת לראש טווח החזרות — להעלות משקל:</div>${nextUp.join('')}` : ''}
     ${nextDown.length ? `<div class="why" style="color:var(--muted);font-size:13px;margin:${nextUp.length ? '10px' : '0'} 0 6px">החזרות נפלו מתחת לטווח — להוריד משקל:</div>${nextDown.join('')}` : ''}
-    ${!nextUp.length && !nextDown.length ? '<div style="color:var(--muted);font-size:13px">אותם משקלים, ולנסות להוסיף חזרה אחת בכל סט עד ראש הטווח.</div>' : ''}
+    ${dl ? '<div style="color:var(--muted);font-size:13px">עד סוף שבוע הדילוד — אותו דבר: חצי מהסטים ומשקל קל. אחריו חוזרים למשקלים ולסטים הרגילים.</div>'
+      : !nextUp.length && !nextDown.length ? '<div style="color:var(--muted);font-size:13px">אותם משקלים, ולנסות להוסיף חזרה אחת בכל סט עד ראש הטווח.</div>' : ''}
     <button class="save-btn" id="summaryDoneBtn" style="width:100%;margin-top:16px">סגור</button>`;
   document.getElementById('summaryOverlay').classList.add('open');
   document.getElementById('summaryDoneBtn').addEventListener('click', () => document.getElementById('summaryOverlay').classList.remove('open'));
@@ -3480,8 +3498,15 @@ async function refreshLiveHintsInner(exId){
   if (todaySets.some(x => x && !x.warmup)){
     const pending = [...card.querySelectorAll('.set-save-btn')].filter(b => !b.classList.contains('saved'));
     live = pending.length ? { nextSet: nextSetSuggestion(ex, todaySets) } : { nextTime: nextWeightSuggestion(ex, { sets: todaySets.filter(x => x && !x.warmup) }) };
+    if (deloadActive()){
+      // v1.78: a deload set never pushes up — the deload weight for the rest, and no next-time advice from a light day
+      const dp = nextFromLast(ex, prev);
+      const lw = todaySets.filter(x => x && !x.warmup && x.weight > 0).pop();
+      const w = (dp && dp.weight) || (lw && lw.weight);
+      live = pending.length ? (w ? { nextSet: { kind: 'keep', weight: w, why: 'דילוד — אותו משקל, בלי כישלון' } } : {}) : { deloadDone: true };
+    }
     // a bridge day: the heavy pair for the planned sets, then back to the old pair (v1.69)
-    const plan = live.nextSet ? nextFromLast(ex, prev) : null;
+    const plan = live.nextSet && !deloadActive() ? nextFromLast(ex, prev) : null;
     if (plan && plan.kind === 'bridge'){
       const heavy = todaySets.filter(x => x && !x.warmup && Number(x.weight) >= plan.weight).length;
       live.nextSet = heavy < plan.count
@@ -3529,6 +3554,8 @@ function lastNoteChips(rec, pr, ex, live){
     const cls = n.kind === 'up' ? ' up' : n.kind === 'down' ? ' down' : '';
     const icon = n.kind === 'up' ? ic('up') + ' ' : n.kind === 'down' ? ic('down') + ' ' : '';
     html += `<span class="chip next${cls}">${icon}סט הבא: ${formatWeight(n.weight)} · ${n.why}</span>`;
+  } else if (live && live.deloadDone){
+    html += `<span class="chip next">✓ דילוד הושלם · בשבוע הבא חוזרים למשקל הרגיל</span>`;
   } else if (live && live.nextTime){
     const n = live.nextTime;
     const cls = n.kind === 'up' ? ' up' : n.kind === 'down' ? ' down' : '';
@@ -3537,7 +3564,9 @@ function lastNoteChips(rec, pr, ex, live){
     else html += `<span class="chip next${cls}">✓ בפעם הבאה: ${formatWeight(n.weight)}${n.kind === 'up' ? ' — הגעת לראש הטווח' : n.kind === 'down' ? ' — היה כבד מדי' : ''}</span>`;
   }
   if (next){
-    if (next.comeback){
+    if (next.deload){
+      html += `<span class="chip next down">🔻 דילוד: ${next.weight ? `${formatWeight(next.weight)} · כ-90% ממה שהרמת` : 'אותו משקל'} · 3–4 חזרות ברזרבה</span>`;
+    } else if (next.comeback){
       html += `<span class="chip next down">↩️ חזרה מהפסקה: ${formatWeight(next.weight)} · כ-90% ממה שהרמת לפני</span>`;
     } else if (next.kind === 'down'){
       html += `<span class="chip next down">${ic('down')} הבא: ${formatWeight(next.weight)} · כבד מדי בפעם הקודמת</span>`;
@@ -3570,8 +3599,8 @@ function warmupPlan(ex, rec){
   if (!range || range.lo > 8) return null;
   const sets = ((rec && rec.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
   if (!sets.length) return null;
-  const next = nextWeightSuggestion(ex, rec);
-  const work = next ? next.weight : Math.max(...sets.map(x => x.weight));
+  const next = deloadActive() ? nextFromLast(ex, rec) : nextWeightSuggestion(ex, rec);
+  const work = next && next.weight ? next.weight : Math.max(...sets.map(x => x.weight));
   if (work < 10) return null;
   const db = isDumbbellExercise(ex);
   const bar = barOf(ex);
@@ -4230,7 +4259,7 @@ function buildLineChartSvg(labels, values){
 
 async function openChart(exId, exName){
   // the whole history of this exercise: finished workouts plus sets saved with ✓ (warm-ups left out)
-  const sessions = ((await exerciseTimeline())[canonId(exId)] || []).filter(s => s.sets.some(x => x.weight != null));
+  const sessions = noDeload((await exerciseTimeline())[canonId(exId)] || []).filter(s => s.sets.some(x => x.weight != null));
 
   document.getElementById('chartTitle').textContent = 'התקדמות · ' + exName;
   const body = document.getElementById('chartBody');
@@ -4249,7 +4278,7 @@ async function openChart(exId, exName){
     `<div style="font-size:14px;margin-top:10px;">${sessions.length} אימונים מאז ${sessions[0].dateStr}: <b>מ-${first} ל-${last} ${unitLabel()}</b>
       <span style="color:${diff > 0 ? 'var(--accent)' : 'var(--muted)'}">(<bdi dir="ltr">${diff > 0 ? '+' : ''}${diff}</bdi>)</span></div>`;
   body.innerHTML = buildLineChartSvg(labels, values) + summary +
-    `<div style="color:var(--muted);font-size:12px;margin-top:8px;">משקל מקסימלי בסט עבודה (${unitLabel()}) בכל אימון, מתחילת המעקב</div>`;
+    `<div style="color:var(--muted);font-size:12px;margin-top:8px;">משקל מקסימלי בסט עבודה (${unitLabel()}) בכל אימון, מתחילת המעקב. אימוני דילוד לא מוצגים.</div>`;
   document.getElementById('chartOverlay').classList.add('open');
 }
 
@@ -6252,7 +6281,7 @@ async function renderHistoryBody(){
     wrap.innerHTML = `
       <div class="session-head">
         <div>
-          <div class="session-date">${session.date}</div>
+          <div class="session-date">${session.date}${session.deload || isDeloadDate(parseHeDate(session.date)) ? ' · <span style="color:var(--accent);font-size:13px">🔻 דילוד</span>' : ''}</div>
           <div class="session-sub">${exCount} תרגילים · נפח: ${sessionVolume} ${unitLabel()}</div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
@@ -6744,6 +6773,7 @@ async function loadBreak(){
 const afterBreak = (sessions) => { const b = breakState(); return b ? sessions.filter(s => s.date && s.date >= b.from) : sessions; };
 // "what next" from last time, with the first session after a break at ~10% less
 function nextFromLast(ex, rec){
+  if (deloadActive()) return deloadSuggestion(ex, rec);
   if (!COMEBACK.has(canonId(ex.id))) return nextWeightSuggestion(ex, rec);
   const sets = ((rec && rec.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
   if (!sets.length) return nextWeightSuggestion(ex, rec);
@@ -6809,6 +6839,106 @@ document.getElementById('openBreakBtn').addEventListener('click', () => {
 document.getElementById('breakCloseBtn').addEventListener('click', () => document.getElementById('breakOverlay').classList.remove('open'));
 document.getElementById('breakOverlay').addEventListener('click', (e) => { if (e.target.id === 'breakOverlay') e.target.classList.remove('open'); });
 
+/* ---------------- deload week (v1.78) ----------------
+   'deload-week' = {from, until (the day after the last), startDay, reset, past:[{from, until}]}.
+   While it runs: half the sets of every exercise (setsFor), the suggested weight ~10% under the last
+   session before the deload (deloadSuggestion → lighterWeight), live hints never push up, the session is
+   tagged deload. Deload dates (current and past) never count as "last time" (datedLasts), and are left out of
+   the chart, stall warnings, the coach report's per-exercise checks and the progress report (noDeload).
+   It ends by itself after DELOAD_DAYS; then a new block starts on that day (deload-start). */
+let DELOAD_WEEK = null;
+const DELOAD_DAYS = 7;
+function deloadState(){
+  if (!DELOAD_WEEK || !DELOAD_WEEK.from || !DELOAD_WEEK.until) return null;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const from = isoToDate(DELOAD_WEEK.from), until = isoToDate(DELOAD_WEEK.until);
+  const last = new Date(until); last.setDate(last.getDate() - 1);
+  return { from, until, last, active: t >= from && t < until, ended: t >= until, sinceEnd: Math.round((t - until) / 86400000) };
+}
+const deloadActive = () => { const d = deloadState(); return !!(d && d.active); };
+function isDeloadDate(d){
+  if (!d || !DELOAD_WEEK) return false;
+  const periods = (DELOAD_WEEK.past || []).concat(DELOAD_WEEK.from && DELOAD_WEEK.until ? [{ from: DELOAD_WEEK.from, until: DELOAD_WEEK.until }] : []);
+  return periods.some(p => d >= isoToDate(p.from) && d < isoToDate(p.until));
+}
+const noDeload = (sessions) => sessions.filter(s => !s.deload);
+function deloadSuggestion(ex, rec){
+  const range = repRange(ex.target);
+  const sets = ((rec && rec.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
+  if (!sets.length) return { kind: 'keep', weight: null, lo: range ? range.lo : null, deload: true };
+  const top = Math.max(...sets.map(x => x.weight));
+  return { kind: 'down', weight: isBodyweightExercise(ex) ? top : (lighterWeight(ex, top) ?? top), lo: range ? range.lo : null, from: top, deload: true };
+}
+async function saveDeloadWeek(){ try { await window.storage.set('deload-week', JSON.stringify(DELOAD_WEEK), false); } catch (e) {} }
+async function loadDeloadWeek(){
+  try { const r = await window.storage.get('deload-week', false); if (r && r.value) DELOAD_WEEK = JSON.parse(r.value); } catch (e) {}
+  const s = deloadState();
+  if (s && s.ended && !DELOAD_WEEK.reset){
+    deloadStart = DELOAD_WEEK.until; // the deload was the rest — a new block starts the day after it
+    try { await window.storage.set('deload-start', deloadStart, false); } catch (e) {}
+    DELOAD_WEEK.reset = true;
+    await saveDeloadWeek();
+  }
+}
+async function loggedToday(){
+  for (const d of DAYS) if ((await loadSetLog(d.key)).some(x => x.date === todayStr())) return true;
+  return false;
+}
+function renderDeloadSheet(){
+  const body = document.getElementById('deloadBody');
+  const s = deloadState();
+  const active = !!(s && s.active);
+  const what = `<ul class="brk-list">
+      <li>כל תרגיל מקבל חצי מהסטים (4 → 2, 3 → 2)</li>
+      <li>המשקל המוצע קל בכ-10% ממה שהרמת לפני הדילוד</li>
+      <li>3–4 חזרות ברזרבה — בלי כישלון ובלי לרדוף אחרי שיאים</li>
+      <li>אימוני הדילוד מסומנים בהיסטוריה ולא נספרים בגרף, בהתראות הקיפאון ובדוח ההתקדמות</li>
+      <li>אחרי ${DELOAD_DAYS} ימים הדילוד נגמר לבד, ומתחיל בלוק חדש</li>
+    </ul>`;
+  body.innerHTML = (active
+    ? `<div class="brk-box" style="border-color:var(--accent)"><div class="t">🔻 בשבוע דילוד עד ${shortDate(s.last)}</div><div class="w">מ-${shortDate(s.from)}. אותם תרגילים באותו סדר, רק פחות. הגוף מתאושש, והכוח חוזר חזק יותר בשבוע שאחרי.</div></div>`
+    : `<div class="brk-box"><div class="t">שבוע קל</div><div class="w">שבוע ${blockWeek()} בבלוק. דילוד כל 5–8 שבועות, או מוקדם יותר כשיש ירידה בביצועים, שינה גרועה או כאב מתמשך.</div></div>`
+      + `<div class="brk-row"><label for="deloadStartDay">מתחיל עם אימון:</label><select id="deloadStartDay">${DAYS.map(d => `<option value="${d.key}"${d.key === 'd1' ? ' selected' : ''}>${d.label}</option>`).join('')}</select></div>`
+      + `<button class="save-btn" id="deloadStartBtn" style="width:100%">🔻 התחל שבוע דילוד מהיום</button>`)
+    + (active ? `<button class="reset-btn" id="deloadEndBtn" style="width:100%;margin-top:8px">סיים את הדילוד עכשיו</button>` : '')
+    + `<div class="trend-title" style="margin-top:18px">מה משתנה</div>${what}`;
+  const start = document.getElementById('deloadStartBtn');
+  if (start) start.addEventListener('click', async () => {
+    const past = ((DELOAD_WEEK && DELOAD_WEEK.past) || []).slice();
+    if (DELOAD_WEEK && DELOAD_WEEK.from && DELOAD_WEEK.until) past.push({ from: DELOAD_WEEK.from, until: DELOAD_WEEK.until });
+    const until = new Date(); until.setDate(until.getDate() + DELOAD_DAYS);
+    DELOAD_WEEK = { from: isoDate(new Date()), until: isoDate(until), startDay: document.getElementById('deloadStartDay').value, reset: false, past: past.slice(-20) };
+    await setNextWorkout(DELOAD_WEEK.startDay);
+    await saveDeloadWeek();
+    showToast(`שבוע דילוד עד ${shortDate(deloadState().last)} ✓`);
+    afterDeloadChange();
+  });
+  const end = document.getElementById('deloadEndBtn');
+  if (end) end.addEventListener('click', () => showConfirm('לסיים את הדילוד?', 'מהאימון הבא חוזרים לסטים ולמשקלים הרגילים, ומתחיל בלוק חדש.', async () => {
+    const t = new Date(); if (await loggedToday()) t.setDate(t.getDate() + 1); // today's light workout stays a deload one
+    DELOAD_WEEK.until = isoDate(t);
+    DELOAD_WEEK.reset = false;
+    await saveDeloadWeek();
+    await loadDeloadWeek();
+    showToast(deloadActive() ? 'הדילוד נגמר בסוף היום ✓' : 'הדילוד הסתיים — בלוק חדש 💪');
+    afterDeloadChange();
+  }, 'סיים'));
+}
+async function afterDeloadChange(){
+  document.getElementById('deloadOverlay').classList.remove('open');
+  selectDay(await pickDefaultDay());
+  renderDeloadBanner();
+  renderExercises();
+}
+function openDeloadSheet(){
+  closeAllSheets();
+  renderDeloadSheet();
+  document.getElementById('deloadOverlay').classList.add('open');
+}
+document.getElementById('openDeloadBtn').addEventListener('click', openDeloadSheet);
+document.getElementById('deloadCloseBtn').addEventListener('click', () => document.getElementById('deloadOverlay').classList.remove('open'));
+document.getElementById('deloadOverlay').addEventListener('click', (e) => { if (e.target.id === 'deloadOverlay') e.target.classList.remove('open'); });
+
 let deloadStart = null; // ISO date the current training block began
 
 async function loadDeload(){
@@ -6843,13 +6973,30 @@ function renderDeloadBanner(){
     return;
   }
   el.onclick = null; el.style.cursor = '';
+  const dl = deloadState();
+  if (dl && dl.active){
+    el.style.display = 'block';
+    el.style.borderColor = 'var(--accent)';
+    el.style.cursor = 'pointer';
+    el.onclick = openDeloadSheet;
+    el.textContent = `🔻 שבוע דילוד עד ${shortDate(dl.last)} · חצי מהסטים, כ-10% פחות משקל, 3–4 חזרות ברזרבה. לפרטים או לסיום מוקדם — הקש כאן.`;
+    return;
+  }
+  if (dl && dl.ended && dl.sinceEnd < 3){
+    el.style.display = 'block';
+    el.style.borderColor = 'var(--accent)';
+    el.textContent = '✓ סיימת דילוד — בלוק חדש התחיל. חוזרים לסטים ולמשקלים הרגילים.';
+    return;
+  }
   const week = blockWeek();
   if (week < 5){ el.style.display = 'none'; return; }
+  el.style.cursor = 'pointer';
+  el.onclick = openDeloadSheet;
   const late = week >= 8;
   el.style.display = 'block';
   el.style.borderColor = late ? 'var(--danger)' : 'var(--accent)';
   el.textContent = (late ? `שבוע ${week} בלי דילוד — הגיע הזמן לשבוע קל. ` : `שבוע ${week} בבלוק — כדאי לתכנן שבוע קל בקרוב. `)
-    + 'דילוד: כ-50% מהסטים, אותם משקלים או קצת פחות, בלי כישלון. אחריו מסמנים בלוק חדש ב"עוד" > סיכום שבועי.';
+    + 'דילוד: חצי מהסטים, כ-10% פחות משקל, בלי כישלון. להתחלת שבוע דילוד — הקש כאן.';
 }
 
 /* ---------------- weekly trend: protein average and body-weight rate ---------------- */
@@ -6940,6 +7087,8 @@ function workoutsThisWeek(timeline){
 function weeklyAction({ workouts, protein, coach, stalled, totals, waist }){
   const brk = breakState();
   if (brk && brk.active) return ['⏸️', 'הפסקה — להתאושש', `בלי אימונים עד ${shortDate(brk.until)}. חלבון${protein ? ` ${protein.goal}` : ''} ג׳ ביום ממשיך — הוא שומר על השריר. קלוריות ברמת שמירה, בלי העודף.`];
+  const dl = deloadState();
+  if (dl && dl.active) return ['🔻', 'שבוע דילוד', `עד ${shortDate(dl.last)}: חצי מהסטים, כ-10% פחות משקל, 3–4 חזרות ברזרבה. אחריו חוזרים לעומס המלא — האפליקציה תחזור לבד.`];
   if (brk && brk.sinceReturn < 7) return ['↩️', 'חזרה הדרגתית', 'באימון הראשון של כל תרגיל המשקל המוצע נמוך בכ-10% ממה שהרמת לפני ההפסקה. משם — ההתקדמות הרגילה. הכוח חוזר תוך שבוע–שבועיים.'];
   if (workouts < 3) return ['🗓️', 'להגיע ל-4 אימונים לפחות', `השבוע היו ${workouts}. בלי תדירות אין התקדמות — קבע מראש ימים ושעות לשבוע הבא.`];
   if (protein && protein.avg < protein.goal * 0.85) return ['🥩', `חלבון: להגיע ל-${protein.goal} ג׳ ביום`, `הממוצע השבוע ${Math.round(protein.avg)} ג׳. הוסף מנה של 30–40 ג׳ (יוגורט חלבון, קוטג׳, שייק) בארוחה שבה אתה הכי חסר.`];
@@ -6985,16 +7134,20 @@ async function renderWeekly(){
   }).join('');
   document.getElementById('weeklyBody').innerHTML = `${head}${trend}
     <div class="trend-title" style="margin-top:4px">סטים לשריר</div>
-    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">סטים עובדים (בלי חימום) ב-7 הימים האחרונים. יעד: 10 עד 20 לשריר בשבוע. ידיים ותאומים מקבלים גם עבודה עקיפה, אז מתחת ל-10 ישיר זה לא בהכרח בעיה.</p>
+    <p style="color:var(--muted);font-size:13px;margin:0 0 10px">סטים עובדים (בלי חימום) ב-7 הימים האחרונים. יעד: 10 עד 20 לשריר בשבוע.${deloadActive() || (deloadState() && deloadState().ended && deloadState().sinceEnd < 7) ? ' <b>שבוע דילוד — נפח נמוך בכוונה.</b>' : ''} ידיים ותאומים מקבלים גם עבודה עקיפה, אז מתחת ל-10 ישיר זה לא בהכרח בעיה.</p>
     ${rows ? `<table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr style="color:var(--muted);text-align:right"><th style="text-align:right">שריר</th><th>סטים</th><th style="text-align:right">מצב</th></tr></thead><tbody>${rows}</tbody></table>` : '<div style="color:var(--muted);padding:12px 0">עדיין אין סטים שמורים בשבוע האחרון.</div>'}
     <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line)">
       <div style="font-weight:800;margin-bottom:4px">דילוד</div>
       <div style="color:var(--muted);font-size:13px;margin-bottom:10px">שבוע ${week} בבלוק הנוכחי. מומלץ שבוע קל כל 5 עד 8 שבועות, או מוקדם יותר אם יש ירידה בביצועים, שינה גרועה או כאב מתמשך.</div>
-      <button class="reset-btn" id="newBlockBtn">סיימתי דילוד — התחל בלוק חדש</button>
+      ${deloadActive()
+        ? `<div style="font-weight:700;color:var(--accent);margin-bottom:8px">🔻 בשבוע דילוד עד ${shortDate(deloadState().last)}</div><button class="reset-btn" id="wkDeloadBtn">פרטים / סיום מוקדם</button>`
+        : `<button class="save-btn" id="wkDeloadBtn" style="width:100%;margin-bottom:8px">🔻 התחל שבוע דילוד</button><button class="reset-btn" id="newBlockBtn">כבר עשיתי דילוד — התחל בלוק חדש</button>`}
     </div>`;
   const pb = document.getElementById('wkProgBtn');
   if (pb) pb.addEventListener('click', openProgress);
-  document.getElementById('newBlockBtn').addEventListener('click', async () => {
+  document.getElementById('wkDeloadBtn').addEventListener('click', openDeloadSheet);
+  const nb = document.getElementById('newBlockBtn');
+  if (nb) nb.addEventListener('click', async () => {
     deloadStart = isoDate(new Date());
     try { await window.storage.set('deload-start', deloadStart, false); } catch (e) {}
     renderDeloadBanner();
@@ -7017,6 +7170,7 @@ function topSetText(sets){
   return setStr(b.reps, Number(b.weight) > 0 ? Number(b.weight) : null);
 }
 function progressReport(timeline){
+  timeline = Object.fromEntries(Object.entries(timeline).map(([k, l]) => [k, noDeload(l)])); // v1.78
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const tStr = todayStr();
   const lo = new Date(today); lo.setDate(lo.getDate() - PROG_MAX_DAYS);
@@ -7152,7 +7306,7 @@ async function exerciseTimeline(){
     });
     Object.entries(byDate).forEach(([exId, dates]) => {
       const c = canonId(exId); // the same movement in two plan days is one timeline (v1.57)
-      out[c] = (out[c] || []).concat(Object.entries(dates).map(([dateStr, sets]) => ({ date: parseHeDate(dateStr), dateStr, sets })));
+      out[c] = (out[c] || []).concat(Object.entries(dates).map(([dateStr, sets]) => ({ date: parseHeDate(dateStr), dateStr, sets, deload: isDeloadDate(parseHeDate(dateStr)) })));
     });
   }
   Object.values(out).forEach(list => list.sort((a, b) => a.date - b.date));
@@ -7218,7 +7372,7 @@ function stallRun(sessions){
 // is this exercise stuck, and what to do about it (finished sessions only — today's half-done workout is not a stall)
 function stallInfo(ex, timeline){
   const today = todayStr();
-  const sessions = afterBreak(timeline[canonId(ex.id)] || []).filter(s => s.dateStr !== today)
+  const sessions = afterBreak(noDeload(timeline[canonId(ex.id)] || [])).filter(s => s.dateStr !== today)
     .map(s => ({ ...s, sets: s.sets.filter(x => !(x.reps != null && x.reps > 40)) })).filter(s => s.sets.length);
   const k = sessions.length >= 3 ? stallRun(sessions) : 0;
   const last = sessions[sessions.length - 1];
@@ -7267,7 +7421,7 @@ async function buildCoachReport(){
   let enoughHistory = 0;
   const bodyweight = isBodyweightExercise;
   exList.forEach(ex => {
-    const all = timeline[canonId(ex.id)] || [];
+    const all = noDeload(timeline[canonId(ex.id)] || []);
     // obvious typos (e.g. 86 reps) would distort every calculation, so they are reported and left out
     all.forEach(s => s.sets.forEach(x => { if (x.reps != null && x.reps > 40) suspicious.push(`${ex.name}: ${x.reps} חזרות (${s.dateStr})`); }));
     const sessions = all.map(s => ({ ...s, sets: s.sets.filter(x => !(x.reps != null && x.reps > 40)) })).filter(s => s.sets.length);
@@ -7325,11 +7479,14 @@ async function buildCoachReport(){
   const protein = await computeProteinWeek();
   const rate = await computeWeightRate();
   const brkNow = breakActive();
+  const dlS = deloadState();
+  const dlNow = !!(dlS && dlS.active), dlRecent = !!(dlS && (dlS.active || (dlS.ended && dlS.sinceEnd < 7)));
+  if (dlNow) add('mid', `🔻 שבוע דילוד עד ${shortDate(dlS.last)}`, 'בשבוע הזה הדוח לא מתריע על נפח, עייפות ודילוד. אימוני הדילוד לא נספרים בבדיקות הקיפאון והירידה בכוח.', 'חצי מהסטים, כ-10% פחות משקל, 3–4 חזרות ברזרבה. אחרי השבוע חוזרים לעומס המלא.');
   if (brkNow) add('mid', `⏸️ הפסקה מאימונים עד ${shortDate(breakState().until)}`, 'בזמן ההפסקה הדוח לא מתריע על אימונים, נפח ודילוד.', 'חלבון כרגיל, קלוריות ברמת שמירה, שינה. אחרי החזרה — באימון הראשון של כל תרגיל כ-90% מהמשקל.');
 
   // ---- turn the signals into upgrades, most important first ----
   const listHtml = (arr, max = 5) => { const u = [...new Set(arr)]; return u.slice(0, max).map(t => `• ${t}`).join('<br>') + (u.length > max ? `<br>ועוד ${u.length - max}` : ''); };
-  if (brkNow){ /* a break is rest — no deload or fatigue advice */ }
+  if (brkNow || dlNow){ /* a break or a deload is rest — no deload or fatigue advice */ }
   else if (dropped.length >= 2 || (dropped.length && week >= 5)){
     add('high', 'סימני עייפות מצטברת', 'ירידה של יותר מ-7% בכוח המשוער לעומת השיא ב:<br>' + listHtml(dropped), week >= 5 ? `אתה בשבוע ${week} בבלוק. זה הזמן לשבוע דילוד: חצי מהסטים, אותם משקלים, בלי כישלון.` : 'בדוק שינה (7–9 שעות) וחלבון השבוע. אם הירידה נמשכת עוד אימון, קח שבוע דילוד.');
   } else if (week >= 8){
@@ -7340,7 +7497,7 @@ async function buildCoachReport(){
 
   if (suspicious.length) add('high', 'נתונים לבדיקה', listHtml(suspicious), 'אם זו טעות הקלדה, תקן או מחק את הסט בהיסטוריה ← "כל הסטים". נתון שגוי מבלבל את ההמלצות להעלאת משקל ואת השיאים.');
   if (tooHeavy.length) add('high', `חזרות מתחת לטווח (${new Set(tooHeavy).size} תרגילים)`, listHtml(tooHeavy, 8), 'איפה שמופיע משקל חדש — עבוד איתו כבר באימון הבא (הוא מופיע גם בכרטיס התרגיל, ו-✓ על שדה ריק שומר אותו). בשאר, רק סט אחד נפל מתחת לטווח: אותו משקל, ועוד חצי דקה מנוחה לפני הסט האחרון. בטווח החזרות השריר גדל, והמפרקים נשמרים.');
-  if (lowVol.length && !brkNow) add('high', 'נפח נמוך לשרירים גדולים', `ב-7 הימים האחרונים: ${lowVol.map(m => `${m} ${totals[m] || 0}`).join(' · ')} סטים. היעד 10–20 לשבוע.`, 'הוסף סט אחד לתרגיל הראשון של השריר בכל אימון שלו. מעלים בהדרגה, לא הכול בבת אחת.');
+  if (lowVol.length && !brkNow && !dlRecent) add('high', 'נפח נמוך לשרירים גדולים', `ב-7 הימים האחרונים: ${lowVol.map(m => `${m} ${totals[m] || 0}`).join(' · ')} סטים. היעד 10–20 לשבוע.`, 'הוסף סט אחד לתרגיל הראשון של השריר בכל אימון שלו. מעלים בהדרגה, לא הכול בבת אחת.');
   if (stalled.length) add('mid', 'תרגילים תקועים', `${STALL_MIN} אימונים ברצף או יותר בלי לשפר את הכוח המשוער:<br>` + listHtml(stalled), 'קודם שינה, חלבון ו-RIR 1–2 בסט האחרון. אם עוד שבועיים אין תזוזה — החלף וריאציה (למשל משקולות יד ↔ כבל) או הוסף סט.');
   if (tooLight.length) add('mid', 'משקל קל מדי', listHtml(tooLight), 'העלה משקל כבר באימון הבא. מעל הטווח זה כבר אימון סיבולת.');
   if (highVol.length) add('mid', 'נפח גבוה', `${highVol.map(m => `${m} ${totals[m]}`).join(' · ')} סטים בשבוע — מעל 20.`, 'מעל 20 סטים לשריר ההתאוששות אחרי 40 נפגעת. הורד סט מהתרגיל האחרון של השריר.');
@@ -7415,8 +7572,8 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.77';
-const APP_VERSION_DATE = '1.12.2026';
+const APP_VERSION = '1.78';
+const APP_VERSION_DATE = '5.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
@@ -7428,6 +7585,7 @@ async function init(){
   try { await repairSessionsFromSetLog(); } catch (e) { console.error(e); }
   await loadDeload();
   await loadBreak();
+  await loadDeloadWeek();
   // 2.11.2026: he asked to start with עליון א — set once
   try { await window.storage.get('next-workout', false); } catch (e) {
     let today = false; // not over a workout already started today
