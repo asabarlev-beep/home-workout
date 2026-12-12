@@ -2038,7 +2038,12 @@ const activeExercises = (day) => day.exercises.filter(e => !e.hidden);
 // sets for one exercise: its own count (ex.sets, set in edit mode) or the day's default
 const planSets = (day, ex) => (ex && ex.sets >= 1) ? ex.sets : day.setsCount;
 // v1.78: in a deload week every exercise gets half its planned sets, rounded up (4 → 2, 3 → 2)
-const setsFor = (day, ex) => { const n = planSets(day, ex); return deloadActive() ? Math.max(1, Math.ceil(n / 2)) : n; };
+const setsFor = (day, ex) => {
+  const n = planSets(day, ex);
+  if (deloadActive()) return Math.max(1, Math.ceil(n / 2));
+  const cb = ex && COMEBACK_STAGE[canonId(ex.id)]; // v1.79: first workout back from a break — one set fewer
+  return cb && cb.stage === 1 && n >= 3 ? n - 1 : n;
+};
 
 /* ---------------- barbell weight per exercise ----------------
    ex.bar = weight of the empty bar in kg (0 = no bar). Weights are always logged as the total: bar + plates.
@@ -2440,10 +2445,8 @@ async function renderExercises(){
   const drafts = await loadNoteDrafts();
   const todayDate = todayStr();
   const gLast = await groupLastMap(), gPr = await groupPrMap();
-  // first session after a break: movements whose last session is from before it, up to 4 weeks after the return
-  COMEBACK = new Set();
-  const brk = breakState();
-  if (brk && (brk.active || brk.sinceReturn <= 28)) Object.entries(gLast).forEach(([c, g]) => { if (g.date < brk.from) COMEBACK.add(c); });
+  // the first three sessions of each movement after a break are graded (v1.79)
+  COMEBACK_STAGE = await comebackMap();
   const list = document.getElementById('exerciseList');
   list.innerHTML = '';
   videoStore = {};
@@ -3387,7 +3390,8 @@ function showWorkoutSummary(day, session, previous, newPRs, secs){
         improved.push(`<div class="sum-row"><span>${ex.name}</span><b>${setStr(tp.reps, tp.weight)} ← ${setStr(tc.reps, tc.weight)}</b></div>`);
       }
     }
-    const next = nextWeightSuggestion(ex, rec);
+    const cbs = COMEBACK_STAGE[canonId(ex.id)];
+    const next = cbs && cbs.stage <= 2 ? null : nextWeightSuggestion(ex, rec);
     if (next && next.kind === 'up') nextUp.push(`<div class="sum-row"><span>${ex.name}</span><b>${formatWeight(next.weight)}</b></div>`);
     if (next && next.kind === 'bridge') nextUp.push(`<div class="sum-row"><span>${ex.name}</span><b>${bridgeText(next)}</b></div>`);
     if (next && next.kind === 'down') nextDown.push(`<div class="sum-row"><span>${ex.name}</span><b style="color:#ffb347">${formatWeight(next.weight)}</b></div>`);
@@ -3505,8 +3509,15 @@ async function refreshLiveHintsInner(exId){
       const w = (dp && dp.weight) || (lw && lw.weight);
       live = pending.length ? (w ? { nextSet: { kind: 'keep', weight: w, why: 'דילוד — אותו משקל, בלי כישלון' } } : {}) : { deloadDone: true };
     }
+    // v1.79: comeback workouts 1–2 hold the light weight (only "too heavy" may lower it) and give no next-time advice
+    const cbk = !deloadActive() && COMEBACK_STAGE[canonId(exId)];
+    if (cbk && cbk.stage <= 2){
+      const lw = todaySets.filter(x => x && !x.warmup && x.weight > 0).pop();
+      if (!pending.length) live = { comebackDone: cbk.stage };
+      else if (live.nextSet && live.nextSet.kind !== 'down' && lw) live.nextSet = { kind: 'keep', weight: lw.weight, why: 'חזרה הדרגתית — אותו משקל, 3 חזרות ברזרבה' };
+    }
     // a bridge day: the heavy pair for the planned sets, then back to the old pair (v1.69)
-    const plan = live.nextSet && !deloadActive() ? nextFromLast(ex, prev) : null;
+    const plan = live.nextSet && !deloadActive() && !(cbk && cbk.stage <= 2) ? nextFromLast(ex, prev) : null;
     if (plan && plan.kind === 'bridge'){
       const heavy = todaySets.filter(x => x && !x.warmup && Number(x.weight) >= plan.weight).length;
       live.nextSet = heavy < plan.count
@@ -3554,6 +3565,8 @@ function lastNoteChips(rec, pr, ex, live){
     const cls = n.kind === 'up' ? ' up' : n.kind === 'down' ? ' down' : '';
     const icon = n.kind === 'up' ? ic('up') + ' ' : n.kind === 'down' ? ic('down') + ' ' : '';
     html += `<span class="chip next${cls}">${icon}סט הבא: ${formatWeight(n.weight)} · ${n.why}</span>`;
+  } else if (live && live.comebackDone){
+    html += `<span class="chip next">✓ אימון חזרה ${live.comebackDone} מתוך 3 · ${live.comebackDone === 1 ? 'בפעם הבאה כ-90% מהמשקל של לפני' : 'בפעם הבאה המשקל של לפני ההפסקה'}</span>`;
   } else if (live && live.deloadDone){
     html += `<span class="chip next">✓ דילוד הושלם · בשבוע הבא חוזרים למשקל הרגיל</span>`;
   } else if (live && live.nextTime){
@@ -3567,7 +3580,9 @@ function lastNoteChips(rec, pr, ex, live){
     if (next.deload){
       html += `<span class="chip next down">🔻 דילוד: ${next.weight ? `${formatWeight(next.weight)} · כ-90% ממה שהרמת` : 'אותו משקל'} · 3–4 חזרות ברזרבה</span>`;
     } else if (next.comeback){
-      html += `<span class="chip next down">↩️ חזרה מהפסקה: ${formatWeight(next.weight)} · כ-90% ממה שהרמת לפני</span>`;
+      html += next.stage === 3
+        ? `<span class="chip next up">↩️ חזרה · אימון 3: ${formatWeight(next.weight)} · המשקל של לפני ההפסקה</span>`
+        : `<span class="chip next down">↩️ חזרה · אימון ${next.stage} מתוך 3: ${formatWeight(next.weight)} · ${next.pct ? `כ-${next.pct}% ממה שהרמת לפני` : 'אותו משקל'}${next.stage === 1 ? ' · סט אחד פחות' : ''} · 3 חזרות ברזרבה</span>`;
     } else if (next.kind === 'down'){
       html += `<span class="chip next down">${ic('down')} הבא: ${formatWeight(next.weight)} · כבד מדי בפעם הקודמת</span>`;
     } else if (next.kind === 'bridge'){
@@ -3599,7 +3614,7 @@ function warmupPlan(ex, rec){
   if (!range || range.lo > 8) return null;
   const sets = ((rec && rec.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
   if (!sets.length) return null;
-  const next = deloadActive() ? nextFromLast(ex, rec) : nextWeightSuggestion(ex, rec);
+  const next = nextFromLast(ex, rec);
   const work = next && next.weight ? next.weight : Math.max(...sets.map(x => x.weight));
   if (work < 10) return null;
   const db = isDumbbellExercise(ex);
@@ -3696,12 +3711,12 @@ document.addEventListener('click', async (e) => {
 });
 
 // about 10% lighter, rounded down to a weight that exists: the dumbbell pair below, or a 2.5 kg step
-function lighterWeight(ex, top){
+function lighterWeight(ex, top, f = 0.9){
   if (isDumbbellExercise(ex)){
     const desc = [...DUMBBELL_KG].reverse();
-    return desc.find(w => w <= top * 0.9) ?? desc.find(w => w < top) ?? null;
+    return desc.find(w => w <= top * f) ?? desc.find(w => w < top) ?? null;
   }
-  const w = Math.max(barOf(ex), Math.min(Math.floor(top * 0.9 / 2.5) * 2.5, top - 2.5));
+  const w = Math.max(barOf(ex), Math.min(Math.floor(top * f / 2.5) * 2.5, top - 2.5));
   return w > 0 && w < top ? w : null;
 }
 
@@ -6744,7 +6759,11 @@ const ALSO_COUNTS = {
    again from the return day, the calorie coach waits two weeks of post-break data, and a new training block
    starts on the return day (the break was the rest). */
 let TRAINING_BREAK = null;
-let COMEBACK = new Set(); // movements whose last session was before the break (filled in renderExercises)
+/* v1.79: graded comeback — per movement, the first three sessions after the break (from the return, up to 28 days):
+   1 → ~85% of the last pre-break session and one set fewer (exercises with 3+ sets), 2 → ~90%, 3 → the pre-break
+   weight (or the normal suggestion if it is already higher). Workouts 1–2 hold the light weight within the session. */
+let COMEBACK_STAGE = {}; // canonId → {stage, pre (last pre-break record)} (filled in renderExercises)
+const COMEBACK_PCT = { 1: 0.85, 2: 0.9 };
 const BREAK_SURPLUS = 275;
 const isoToDate = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
 function breakState(){
@@ -6757,6 +6776,16 @@ const breakActive = () => { const b = breakState(); return !!(b && b.active); };
 async function saveBreak(){ try { await window.storage.set('training-break', JSON.stringify(TRAINING_BREAK), false); } catch (e) {} }
 async function loadBreak(){
   try { const r = await window.storage.get('training-break', false); if (r && r.value) TRAINING_BREAK = JSON.parse(r.value); } catch (e) {}
+  // 12.12.2026: back after ~10 days off — mark the gap as a break once, so the comeback is graded (v1.79)
+  if ((!TRAINING_BREAK || (TRAINING_BREAK.until || '') < '2026-12-01') && new Date() < new Date(2026, 11, 20)){
+    const last = await lastWorkoutDate();
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    if (last && (t - last) / 86400000 >= 7){
+      const from = new Date(last); from.setDate(from.getDate() + 1);
+      TRAINING_BREAK = { from: isoDate(from), until: isoDate(t), reset: false };
+      await saveBreak();
+    }
+  }
   // 29.10.2026: the user is off training after a treatment, back on 4.11 — set up once for him
   if (!TRAINING_BREAK && new Date() < new Date(2026, 10, 4)){ TRAINING_BREAK = { from: isoDate(new Date()), until: '2026-11-04' }; await saveBreak(); }
   // 2.11.2026: he asked to come back with עליון א — set once (only when no comeback day was chosen yet)
@@ -6771,15 +6800,60 @@ async function loadBreak(){
 }
 // sessions from before the last break don't count for stalls (strength dips after a break and comes back)
 const afterBreak = (sessions) => { const b = breakState(); return b ? sessions.filter(s => s.date && s.date >= b.from) : sessions; };
-// "what next" from last time, with the first session after a break at ~10% less
+// the newest date with a logged workout, today left out
+async function lastWorkoutDate(){
+  let best = null;
+  const today = todayStr();
+  for (const d of DAYS){
+    const data = await loadDayData(d.key), log = await loadSetLog(d.key);
+    const dates = (data.history || []).map(h => h.date).concat(log.filter(e => !e.warmup && hasSetData(e)).map(e => e.date));
+    dates.forEach(ds => { if (ds === today) return; const dt = parseHeDate(ds); if (dt && (!best || dt > best)) best = dt; });
+  }
+  return best;
+}
+// per movement: how many sessions since the break (today left out) and the last session before it
+async function comebackMap(){
+  const out = {};
+  const brk = breakState();
+  if (!brk || !(brk.active || brk.sinceReturn <= 28)) return out;
+  const m = {};
+  const today = todayStr();
+  for (const d of DAYS){
+    const data = await loadDayData(d.key), log = await loadSetLog(d.key);
+    const sessions = [];
+    (data.history || []).forEach(s => Object.entries(s.exercises || {}).forEach(([id, r]) => sessions.push([s.date, id, normalizeExRecord(r)])));
+    const finished = new Set((data.history || []).map(h => h.date));
+    [...new Set(log.map(e => e.date))].filter(ds => !finished.has(ds)).forEach(ds =>
+      Object.entries(setLogByDate(log, ds)).forEach(([id, sets]) => sessions.push([ds, id, { sets: Object.keys(sets).map(Number).sort((a, b) => a - b).map(i => sets[i]) }])));
+    sessions.forEach(([ds, id, rec]) => {
+      if (ds === today || !rec || !(rec.sets || []).some(x => x && !x.warmup && hasSetData(x))) return;
+      const dt = parseHeDate(ds);
+      if (!dt) return;
+      const e = m[canonId(id)] || (m[canonId(id)] = { after: new Set(), pre: null });
+      if (dt >= brk.from) e.after.add(ds);
+      else if (!isDeloadDate(dt) && (!e.pre || dt > e.pre.date)) e.pre = { date: dt, rec };
+    });
+  }
+  Object.entries(m).forEach(([c, e]) => { if (e.pre && e.after.size < 3) out[c] = { stage: e.after.size + 1, pre: e.pre.rec }; });
+  return out;
+}
+// "what next" from last time; the first sessions after a break are graded (v1.79)
 function nextFromLast(ex, rec){
   if (deloadActive()) return deloadSuggestion(ex, rec);
-  if (!COMEBACK.has(canonId(ex.id))) return nextWeightSuggestion(ex, rec);
-  const sets = ((rec && rec.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
+  const cb = COMEBACK_STAGE[canonId(ex.id)];
+  if (!cb) return nextWeightSuggestion(ex, rec);
+  const sets = ((cb.pre && cb.pre.sets) || []).filter(x => x && !x.warmup && x.weight != null && x.weight > 0);
   if (!sets.length) return nextWeightSuggestion(ex, rec);
   const top = Math.max(...sets.map(x => x.weight));
   const range = repRange(ex.target);
-  return { kind: 'down', weight: isBodyweightExercise(ex) ? top : (lighterWeight(ex, top) ?? top), lo: range ? range.lo : null, from: top, comeback: true };
+  const lo = range ? range.lo : null;
+  if (cb.stage >= 3){
+    const n = nextWeightSuggestion(ex, rec);
+    if (n && n.weight >= top) return n;
+    return { kind: 'up', weight: top, lo, from: top, comeback: true, stage: 3 };
+  }
+  const weight = isBodyweightExercise(ex) ? top : (lighterWeight(ex, top, COMEBACK_PCT[cb.stage]) ?? top);
+  return { kind: 'down', weight, lo, from: top, comeback: true, stage: cb.stage, pct: Math.round(weight / top * 100) };
 }
 const breakCalories = (goal) => goal && goal.calories ? round50(goal.calories - BREAK_SURPLUS) : null;
 
@@ -6792,7 +6866,7 @@ function renderBreakSheet(){
       <li>בלי תזכורות ואזהרות על אימונים</li>
       <li>קלוריות ברמת שמירה (היעד פחות כ-${BREAK_SURPLUS}) — עלייה במשקל בלי אימון היא בעיקר שומן</li>
       <li>חלבון ממשיך כרגיל — הוא שומר על השריר</li>
-      <li>אחרי החזרה: באימון הראשון של כל תרגיל המשקל המוצע נמוך בכ-10%</li>
+      <li>אחרי החזרה, בכל תרגיל: אימון 1 — כ-85% מהמשקל וסט אחד פחות, אימון 2 — כ-90%, אימון 3 — המשקל של לפני</li>
       <li>אחרי החזרה: מתחיל בלוק חדש, והתראות הקיפאון ודוח ההתקדמות נספרים מיום החזרה</li>
     </ul>`;
   body.innerHTML = (b && b.active
@@ -6820,7 +6894,7 @@ function renderBreakSheet(){
     TRAINING_BREAK.reset = false;
     await saveBreak();
     await loadBreak();
-    showToast('ברוך השב 💪 — באימון הראשון של כל תרגיל המשקל המוצע נמוך בכ-10%');
+    showToast('ברוך השב 💪 — חזרה הדרגתית: 85%, 90%, ואז המשקל הרגיל');
     afterBreakChange();
   });
 }
@@ -6969,7 +7043,7 @@ function renderDeloadBanner(){
     el.onclick = () => document.getElementById('openBreakBtn').click();
     el.textContent = b.active
       ? `⏸️ הפסקה מאימונים עד ${shortDate(b.until)} · חלבון כרגיל, קלוריות ברמת שמירה. לשינוי — הקש כאן.`
-      : '↩️ חזרת מהפסקה — באימון הראשון של כל תרגיל המשקל המוצע נמוך בכ-10%. בלוק חדש התחיל.';
+      : '↩️ חזרה הדרגתית: בכל תרגיל אימון 1 כ-85% וסט אחד פחות, אימון 2 כ-90%, אימון 3 המשקל של לפני. בלוק חדש התחיל.';
     return;
   }
   el.onclick = null; el.style.cursor = '';
@@ -7089,7 +7163,7 @@ function weeklyAction({ workouts, protein, coach, stalled, totals, waist }){
   if (brk && brk.active) return ['⏸️', 'הפסקה — להתאושש', `בלי אימונים עד ${shortDate(brk.until)}. חלבון${protein ? ` ${protein.goal}` : ''} ג׳ ביום ממשיך — הוא שומר על השריר. קלוריות ברמת שמירה, בלי העודף.`];
   const dl = deloadState();
   if (dl && dl.active) return ['🔻', 'שבוע דילוד', `עד ${shortDate(dl.last)}: חצי מהסטים, כ-10% פחות משקל, 3–4 חזרות ברזרבה. אחריו חוזרים לעומס המלא — האפליקציה תחזור לבד.`];
-  if (brk && brk.sinceReturn < 7) return ['↩️', 'חזרה הדרגתית', 'באימון הראשון של כל תרגיל המשקל המוצע נמוך בכ-10% ממה שהרמת לפני ההפסקה. משם — ההתקדמות הרגילה. הכוח חוזר תוך שבוע–שבועיים.'];
+  if (brk && brk.sinceReturn < 7) return ['↩️', 'חזרה הדרגתית', 'בכל תרגיל: אימון 1 — כ-85% מהמשקל של לפני ההפסקה וסט אחד פחות, אימון 2 — כ-90%, אימון 3 — המשקל של לפני. 3 חזרות ברזרבה, בלי כישלון.'];
   if (workouts < 3) return ['🗓️', 'להגיע ל-4 אימונים לפחות', `השבוע היו ${workouts}. בלי תדירות אין התקדמות — קבע מראש ימים ושעות לשבוע הבא.`];
   if (protein && protein.avg < protein.goal * 0.85) return ['🥩', `חלבון: להגיע ל-${protein.goal} ג׳ ביום`, `הממוצע השבוע ${Math.round(protein.avg)} ג׳. הוסף מנה של 30–40 ג׳ (יוגורט חלבון, קוטג׳, שייק) בארוחה שבה אתה הכי חסר.`];
   if (coach && coach.target !== undefined && coach.change) return ['🔥', `יעד קלוריות חדש: ${Math.round(coach.target).toLocaleString('he-IL')}`, coach.change > 0 ? 'המשקל עולה לאט מדי. הוסף את ההפרש בפחמימות סביב האימון.' : coach.waistHold ? 'המותן גדלה מהר מדי. הורד שומן מוסף ונשנושים, לא חלבון.' : 'המשקל עולה מהר מדי. הורד שומן מוסף ונשנושים, לא חלבון.'];
@@ -7572,8 +7646,8 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.78';
-const APP_VERSION_DATE = '5.12.2026';
+const APP_VERSION = '1.79';
+const APP_VERSION_DATE = '12.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
