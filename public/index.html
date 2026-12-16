@@ -2040,9 +2040,7 @@ const planSets = (day, ex) => (ex && ex.sets >= 1) ? ex.sets : day.setsCount;
 // v1.78: in a deload week every exercise gets half its planned sets, rounded up (4 → 2, 3 → 2)
 const setsFor = (day, ex) => {
   const n = planSets(day, ex);
-  if (deloadActive()) return Math.max(1, Math.ceil(n / 2));
-  const cb = ex && COMEBACK_STAGE[canonId(ex.id)]; // v1.79: first workout back from a break — one set fewer
-  return cb && cb.stage === 1 && n >= 3 ? n - 1 : n;
+  return deloadActive() ? Math.max(1, Math.ceil(n / 2)) : n; // v1.81: the comeback keeps all the sets (v1.79 dropped one)
 };
 
 /* ---------------- barbell weight per exercise ----------------
@@ -3391,7 +3389,7 @@ function showWorkoutSummary(day, session, previous, newPRs, secs){
       }
     }
     const cbs = COMEBACK_STAGE[canonId(ex.id)];
-    const next = cbs && cbs.stage <= 2 ? null : nextWeightSuggestion(ex, rec);
+    const next = cbs && cbs.stage === 1 ? null : nextWeightSuggestion(ex, rec);
     if (next && next.kind === 'up') nextUp.push(`<div class="sum-row"><span>${ex.name}</span><b>${formatWeight(next.weight)}</b></div>`);
     if (next && next.kind === 'bridge') nextUp.push(`<div class="sum-row"><span>${ex.name}</span><b>${bridgeText(next)}</b></div>`);
     if (next && next.kind === 'down') nextDown.push(`<div class="sum-row"><span>${ex.name}</span><b style="color:#ffb347">${formatWeight(next.weight)}</b></div>`);
@@ -3511,13 +3509,13 @@ async function refreshLiveHintsInner(exId){
     }
     // v1.79: comeback workouts 1–2 hold the light weight (only "too heavy" may lower it) and give no next-time advice
     const cbk = !deloadActive() && COMEBACK_STAGE[canonId(exId)];
-    if (cbk && cbk.stage <= 2){
+    if (cbk && cbk.stage === 1){
       const lw = todaySets.filter(x => x && !x.warmup && x.weight > 0).pop();
       if (!pending.length) live = { comebackDone: cbk.stage };
       else if (live.nextSet && live.nextSet.kind !== 'down' && lw) live.nextSet = { kind: 'keep', weight: lw.weight, why: 'חזרה הדרגתית — אותו משקל, 3 חזרות ברזרבה' };
     }
     // a bridge day: the heavy pair for the planned sets, then back to the old pair (v1.69)
-    const plan = live.nextSet && !deloadActive() && !(cbk && cbk.stage <= 2) ? nextFromLast(ex, prev) : null;
+    const plan = live.nextSet && !deloadActive() && !(cbk && cbk.stage === 1) ? nextFromLast(ex, prev) : null;
     if (plan && plan.kind === 'bridge'){
       const heavy = todaySets.filter(x => x && !x.warmup && Number(x.weight) >= plan.weight).length;
       live.nextSet = heavy < plan.count
@@ -3566,7 +3564,7 @@ function lastNoteChips(rec, pr, ex, live){
     const icon = n.kind === 'up' ? ic('up') + ' ' : n.kind === 'down' ? ic('down') + ' ' : '';
     html += `<span class="chip next${cls}">${icon}סט הבא: ${formatWeight(n.weight)} · ${n.why}</span>`;
   } else if (live && live.comebackDone){
-    html += `<span class="chip next">✓ אימון חזרה ${live.comebackDone} מתוך 3 · ${live.comebackDone === 1 ? 'בפעם הבאה כ-90% מהמשקל של לפני' : 'בפעם הבאה המשקל של לפני ההפסקה'}</span>`;
+    html += `<span class="chip next">✓ אימון חזרה הושלם · בפעם הבאה המשקל של לפני ההפסקה</span>`;
   } else if (live && live.deloadDone){
     html += `<span class="chip next">✓ דילוד הושלם · בשבוע הבא חוזרים למשקל הרגיל</span>`;
   } else if (live && live.nextTime){
@@ -3580,9 +3578,9 @@ function lastNoteChips(rec, pr, ex, live){
     if (next.deload){
       html += `<span class="chip next down">🔻 דילוד: ${next.weight ? `${formatWeight(next.weight)} · כ-90% ממה שהרמת` : 'אותו משקל'} · 3–4 חזרות ברזרבה</span>`;
     } else if (next.comeback){
-      html += next.stage === 3
-        ? `<span class="chip next up">↩️ חזרה · אימון 3: ${formatWeight(next.weight)} · המשקל של לפני ההפסקה</span>`
-        : `<span class="chip next down">↩️ חזרה · אימון ${next.stage} מתוך 3: ${formatWeight(next.weight)} · ${next.pct ? `כ-${next.pct}% ממה שהרמת לפני` : 'אותו משקל'}${next.stage === 1 ? ' · סט אחד פחות' : ''} · 3 חזרות ברזרבה</span>`;
+      html += next.stage === 2
+        ? `<span class="chip next up">↩️ חזרה · אימון 2: ${formatWeight(next.weight)} · המשקל של לפני ההפסקה</span>`
+        : `<span class="chip next down">↩️ חזרה · אימון 1: ${formatWeight(next.weight)} · ${next.pct ? `כ-${next.pct}% ממה שהרמת לפני` : 'אותו משקל'} · כל הסטים · 3 חזרות ברזרבה</span>`;
     } else if (next.kind === 'down'){
       html += `<span class="chip next down">${ic('down')} הבא: ${formatWeight(next.weight)} · כבד מדי בפעם הקודמת</span>`;
     } else if (next.kind === 'bridge'){
@@ -6760,10 +6758,11 @@ const ALSO_COUNTS = {
    starts on the return day (the break was the rest). */
 let TRAINING_BREAK = null;
 /* v1.79: graded comeback — per movement, the first three sessions after the break (from the return, up to 28 days):
-   1 → ~85% of the last pre-break session and one set fewer (exercises with 3+ sets), 2 → ~90%, 3 → the pre-break
+   v1.81 (asked: two steps are enough after ~10 days): 1 → ~90% of the last pre-break session, all sets,
+   2 → the pre-break
    weight (or the normal suggestion if it is already higher). Workouts 1–2 hold the light weight within the session. */
 let COMEBACK_STAGE = {}; // canonId → {stage, pre (last pre-break record)} (filled in renderExercises)
-const COMEBACK_PCT = { 1: 0.85, 2: 0.9 };
+const COMEBACK_PCT = { 1: 0.9 };
 const BREAK_SURPLUS = 275;
 const isoToDate = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
 function breakState(){
@@ -6834,7 +6833,7 @@ async function comebackMap(){
       else if (!isDeloadDate(dt) && (!e.pre || dt > e.pre.date)) e.pre = { date: dt, rec };
     });
   }
-  Object.entries(m).forEach(([c, e]) => { if (e.pre && e.after.size < 3) out[c] = { stage: e.after.size + 1, pre: e.pre.rec }; });
+  Object.entries(m).forEach(([c, e]) => { if (e.pre && e.after.size < 2) out[c] = { stage: e.after.size + 1, pre: e.pre.rec }; });
   return out;
 }
 // v1.80: the available weight NEAREST to top×f (below top; a tie takes the heavier). v1.79 rounded down
@@ -6857,10 +6856,10 @@ function nextFromLast(ex, rec){
   const top = Math.max(...sets.map(x => x.weight));
   const range = repRange(ex.target);
   const lo = range ? range.lo : null;
-  if (cb.stage >= 3){
+  if (cb.stage >= 2){
     const n = nextWeightSuggestion(ex, rec);
     if (n && n.weight >= top) return n;
-    return { kind: 'up', weight: top, lo, from: top, comeback: true, stage: 3 };
+    return { kind: 'up', weight: top, lo, from: top, comeback: true, stage: 2 };
   }
   const weight = isBodyweightExercise(ex) ? top : (comebackWeight(ex, top, COMEBACK_PCT[cb.stage]) ?? top);
   return { kind: 'down', weight, lo, from: top, comeback: true, stage: cb.stage, pct: Math.round(weight / top * 100) };
@@ -6876,7 +6875,7 @@ function renderBreakSheet(){
       <li>בלי תזכורות ואזהרות על אימונים</li>
       <li>קלוריות ברמת שמירה (היעד פחות כ-${BREAK_SURPLUS}) — עלייה במשקל בלי אימון היא בעיקר שומן</li>
       <li>חלבון ממשיך כרגיל — הוא שומר על השריר</li>
-      <li>אחרי החזרה, בכל תרגיל: אימון 1 — כ-85% מהמשקל וסט אחד פחות, אימון 2 — כ-90%, אימון 3 — המשקל של לפני</li>
+      <li>אחרי החזרה, בכל תרגיל: אימון 1 — כ-90% מהמשקל עם כל הסטים, אימון 2 — המשקל של לפני</li>
       <li>אחרי החזרה: מתחיל בלוק חדש, והתראות הקיפאון ודוח ההתקדמות נספרים מיום החזרה</li>
     </ul>`;
   body.innerHTML = (b && b.active
@@ -6904,7 +6903,7 @@ function renderBreakSheet(){
     TRAINING_BREAK.reset = false;
     await saveBreak();
     await loadBreak();
-    showToast('ברוך השב 💪 — חזרה הדרגתית: 85%, 90%, ואז המשקל הרגיל');
+    showToast('ברוך השב 💪 — אימון ראשון כ-90%, ואז המשקל הרגיל');
     afterBreakChange();
   });
 }
@@ -7053,7 +7052,7 @@ function renderDeloadBanner(){
     el.onclick = () => document.getElementById('openBreakBtn').click();
     el.textContent = b.active
       ? `⏸️ הפסקה מאימונים עד ${shortDate(b.until)} · חלבון כרגיל, קלוריות ברמת שמירה. לשינוי — הקש כאן.`
-      : '↩️ חזרה הדרגתית: בכל תרגיל אימון 1 כ-85% וסט אחד פחות, אימון 2 כ-90%, אימון 3 המשקל של לפני. בלוק חדש התחיל.';
+      : '↩️ חזרה הדרגתית: בכל תרגיל אימון 1 כ-90% עם כל הסטים, אימון 2 המשקל של לפני. בלוק חדש התחיל.';
     return;
   }
   el.onclick = null; el.style.cursor = '';
@@ -7173,7 +7172,7 @@ function weeklyAction({ workouts, protein, coach, stalled, totals, waist }){
   if (brk && brk.active) return ['⏸️', 'הפסקה — להתאושש', `בלי אימונים עד ${shortDate(brk.until)}. חלבון${protein ? ` ${protein.goal}` : ''} ג׳ ביום ממשיך — הוא שומר על השריר. קלוריות ברמת שמירה, בלי העודף.`];
   const dl = deloadState();
   if (dl && dl.active) return ['🔻', 'שבוע דילוד', `עד ${shortDate(dl.last)}: חצי מהסטים, כ-10% פחות משקל, 3–4 חזרות ברזרבה. אחריו חוזרים לעומס המלא — האפליקציה תחזור לבד.`];
-  if (brk && brk.sinceReturn < 7) return ['↩️', 'חזרה הדרגתית', 'בכל תרגיל: אימון 1 — כ-85% מהמשקל של לפני ההפסקה וסט אחד פחות, אימון 2 — כ-90%, אימון 3 — המשקל של לפני. 3 חזרות ברזרבה, בלי כישלון.'];
+  if (brk && brk.sinceReturn < 7) return ['↩️', 'חזרה הדרגתית', 'בכל תרגיל: אימון 1 — כ-90% מהמשקל של לפני ההפסקה עם כל הסטים, אימון 2 — המשקל של לפני. 3 חזרות ברזרבה באימון הראשון, בלי כישלון.'];
   if (workouts < 3) return ['🗓️', 'להגיע ל-4 אימונים לפחות', `השבוע היו ${workouts}. בלי תדירות אין התקדמות — קבע מראש ימים ושעות לשבוע הבא.`];
   if (protein && protein.avg < protein.goal * 0.85) return ['🥩', `חלבון: להגיע ל-${protein.goal} ג׳ ביום`, `הממוצע השבוע ${Math.round(protein.avg)} ג׳. הוסף מנה של 30–40 ג׳ (יוגורט חלבון, קוטג׳, שייק) בארוחה שבה אתה הכי חסר.`];
   if (coach && coach.target !== undefined && coach.change) return ['🔥', `יעד קלוריות חדש: ${Math.round(coach.target).toLocaleString('he-IL')}`, coach.change > 0 ? 'המשקל עולה לאט מדי. הוסף את ההפרש בפחמימות סביב האימון.' : coach.waistHold ? 'המותן גדלה מהר מדי. הורד שומן מוסף ונשנושים, לא חלבון.' : 'המשקל עולה מהר מדי. הורד שומן מוסף ונשנושים, לא חלבון.'];
@@ -7656,7 +7655,7 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.80';
+const APP_VERSION = '1.81';
 const APP_VERSION_DATE = '16.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
