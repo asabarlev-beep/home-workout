@@ -6837,6 +6837,16 @@ async function comebackMap(){
   Object.entries(m).forEach(([c, e]) => { if (e.pre && e.after.size < 3) out[c] = { stage: e.after.size + 1, pre: e.pre.rec }; });
   return out;
 }
+// v1.80: the available weight NEAREST to top×f (below top; a tie takes the heavier). v1.79 rounded down
+// (lighterWeight), so the "85%" came out 71–80% — 17→12, 22.5→17, 35→27.5.
+function comebackWeight(ex, top, f){
+  const target = top * f;
+  let opts;
+  if (isDumbbellExercise(ex)) opts = DUMBBELL_KG.filter(w => w < top);
+  else { opts = []; for (let w = Math.max(barOf(ex), 2.5); w < top - 1e-9; w += 2.5) opts.push(w); }
+  if (!opts.length) return null;
+  return opts.reduce((b, w) => { const dw = Math.abs(w - target), db = Math.abs(b - target); return dw < db - 1e-9 || (Math.abs(dw - db) < 1e-9 && w > b) ? w : b; });
+}
 // "what next" from last time; the first sessions after a break are graded (v1.79)
 function nextFromLast(ex, rec){
   if (deloadActive()) return deloadSuggestion(ex, rec);
@@ -6852,7 +6862,7 @@ function nextFromLast(ex, rec){
     if (n && n.weight >= top) return n;
     return { kind: 'up', weight: top, lo, from: top, comeback: true, stage: 3 };
   }
-  const weight = isBodyweightExercise(ex) ? top : (lighterWeight(ex, top, COMEBACK_PCT[cb.stage]) ?? top);
+  const weight = isBodyweightExercise(ex) ? top : (comebackWeight(ex, top, COMEBACK_PCT[cb.stage]) ?? top);
   return { kind: 'down', weight, lo, from: top, comeback: true, stage: cb.stage, pct: Math.round(weight / top * 100) };
 }
 const breakCalories = (goal) => goal && goal.calories ? round50(goal.calories - BREAK_SURPLUS) : null;
@@ -7646,8 +7656,8 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.79';
-const APP_VERSION_DATE = '12.12.2026';
+const APP_VERSION = '1.80';
+const APP_VERSION_DATE = '16.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
