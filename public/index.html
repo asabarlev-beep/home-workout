@@ -2151,7 +2151,19 @@ function guessPair(name){
   return /ספליט|מספריים|לאנג׳?|לאנג'|בולגרי|סטפ.?אפ|עלייה על ספסל|חקלאי|split|lunge|step.?up|farmer/i.test(n) && !/מוט|barbell/i.test(n);
 }
 const isPair = (ex) => !!ex && (ex.pair !== undefined ? !!ex.pair : guessPair(ex.name));
-const loadFactor = (ex) => isPair(ex) ? 2 : 1;
+// v1.82: ex.singleSince (ISO date) = from that day one dumbbell; sessions before it still count ×2
+const loadFactor = (ex, date) => (isPair(ex) || (ex && ex.singleSince && date && isoDate(date) < ex.singleSince)) ? 2 : 1;
+// 23.12.2026: the user does the Bulgarian split squat with ONE dumbbell now. Runs once ('fix-v182'), so the
+// ×1/×2 button in edit mode is respected afterwards. No exercise named "בולגרי" → it is the plan's split squat.
+async function bulgarianOneDumbbell(){
+  try { const r = await window.storage.get('fix-v182', false); if (r && r.value) return; } catch (e) {}
+  const all = DAYS.flatMap(d => d.exercises);
+  const named = all.filter(e => /בולגרי|bulgarian/i.test(e.name || '') && !/מוט|barbell/i.test(e.name || ''));
+  const list = (named.length ? named : all.filter(e => e.id === 'split_squat')).filter(isPair);
+  list.forEach(e => { e.pair = false; e.singleSince = '2026-12-23'; });
+  if (list.length) await saveOverrides();
+  try { await window.storage.set('fix-v182', new Date().toISOString(), false); } catch (e) {}
+}
 function pairChipText(ex, weightKg){
   if (!isPair(ex)) return '';
   return `✋✋ משקל של משקולת אחת × 2${weightKg != null && weightKg > 0 ? ` · סה״כ ${formatWeight(weightKg * 2)}` : ''}`;
@@ -3155,6 +3167,7 @@ async function changeExerciseSets(dayKey, exId, delta){
 async function togglePair(dayKey, exId){
   const ex = DAYS.find(d => d.key === dayKey).exercises.find(e => e.id === exId);
   ex.pair = !isPair(ex);
+  groupOf(ex.id).concat(ex).forEach(e => { delete e.singleSince; });
   syncGroupFrom(ex);
   await saveOverrides();
   renderExercises();
@@ -3638,7 +3651,7 @@ document.addEventListener('click', (e) => {
    Dumbbells jump to the next pair that exists in the gym; bar, machine and cable go up 2.5 kg. */
 const DUMBBELL_KG = [7, 8, 9, 10, 12, 15, 17, 20, 22.5, 25, 27, 30];
 const BRIDGE_JUMP = 1.15; // a dumbbell step bigger than 15% is bridged (v1.69)
-const isDumbbellExercise = (ex) => /משקול|גובלט|פטיש|קטלבל|dumbbell/i.test(ex.name || '');
+const isDumbbellExercise = (ex) => /משקול|גובלט|פטיש|קטלבל|dumbbell/i.test(ex.name || '') || guessPair(ex.name); // v1.82: one-leg moves too
 
 function repRange(target){
   const m = String(target || '').match(/(\d+)\s*(?:עד|-|–)\s*(\d+)\s*חזרות/);
@@ -6232,7 +6245,7 @@ function computeSessionVolume(session, day){
     if (!rec || !rec.sets) return;
     rec.sets.forEach(s => {
       if (!s.warmup && s.reps !== null && s.reps !== undefined && s.weight !== null && s.weight !== undefined){
-        vol += s.reps * kgToDisplayUnit(s.weight) * loadFactor(ex);
+        vol += s.reps * kgToDisplayUnit(s.weight) * loadFactor(ex, parseHeDate(session.date));
       }
     });
   });
@@ -7655,14 +7668,15 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.81';
-const APP_VERSION_DATE = '16.12.2026';
+const APP_VERSION = '1.82';
+const APP_VERSION_DATE = '23.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
   const overrides = await loadOverrides();
   DAYS = buildDays(overrides);
   try { await applyBarDefaults(); } catch (e) { console.error(e); }
+  try { await bulgarianOneDumbbell(); } catch (e) { console.error(e); }
   try { buildExGroups(); await repairV157Merges(); } catch (e) { console.error(e); }
   try { await unifyPlan(); } catch (e) { console.error(e); }
   try { await repairSessionsFromSetLog(); } catch (e) { console.error(e); }
