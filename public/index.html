@@ -2164,6 +2164,34 @@ async function bulgarianOneDumbbell(){
   if (list.length) await saveOverrides();
   try { await window.storage.set('fix-v182', new Date().toISOString(), false); } catch (e) {}
 }
+// 26.12.2026: temporary biceps change the user asked for. The incline curl (stretched) in כתף וידיים is hidden, not deleted,
+// and a standing cable curl with its own id takes its place; the two other curls stop at RIR 2. Runs once ('fix-v183'),
+// so later edits are respected. To go back: add an exercise with the incline curl's exact name — it returns with its history.
+const CURL_CABLE = { id: 'curl_cable', name: 'כפיפת מרפקים בכבל בעמידה', target: '12 עד 15 חזרות · RIR 2 · מנוחה 60 עד 90 שנ׳ · כף יד למעלה, לעצור מעט לפני יישור מלא' };
+async function easeCurls(){
+  try { const r = await window.storage.get('fix-v183', false); if (r && r.value) return; } catch (e) {}
+  let changed = false;
+  // the user may have renamed or re-added curls, so go by the muscle and the name, not only by the plan ids
+  const isCurl = (e) => !e.hidden && guessMuscle(e.name) === 'יד קדמית';
+  DAYS.forEach(d => {
+    const i = d.exercises.findIndex(e => isCurl(e) && e.id !== CURL_CABLE.id && /שיפוע|ראש ארוך|incline/i.test(e.name || ''));
+    if (i !== -1){
+      const old = d.exercises[i];
+      old.hidden = true;
+      if (!d.exercises.some(e => e.id === CURL_CABLE.id))
+        d.exercises.splice(i, 0, { ...CURL_CABLE, ...(old.sets ? { sets: old.sets } : {}) });
+      changed = true;
+    }
+    d.exercises.forEach(e => {
+      if (!isCurl(e) || e.id === CURL_CABLE.id) return;
+      const t = String(e.target || '');
+      const n = /RIR\s*\d/.test(t) ? t.replace(/RIR\s*\d+(\s*(?:עד|-|–)\s*\d+)?/, 'RIR 2') : (t ? t + ' · ' : '') + 'RIR 2';
+      if (n !== t){ e.target = n; changed = true; }
+    });
+  });
+  if (changed) await saveOverrides();
+  try { await window.storage.set('fix-v183', new Date().toISOString(), false); } catch (e) {}
+}
 function pairChipText(ex, weightKg){
   if (!isPair(ex)) return '';
   return `✋✋ משקל של משקולת אחת × 2${weightKg != null && weightKg > 0 ? ` · סה״כ ${formatWeight(weightKg * 2)}` : ''}`;
@@ -6648,7 +6676,7 @@ const MUSCLE_OF = {
   row_cable: 'גב', pulldown: 'גב', pullup_or_wide: 'גב', row_standing_cable: 'גב', pullup: 'גב', pulley_up: 'גב', row: 'גב', pulley_down: 'גב',
   shoulder_press_seated: 'כתפיים', lateral_raise: 'כתפיים', rear_delt_fly: 'כתפיים', lateral_cable: 'כתפיים',
   shoulder_front: 'כתפיים', shoulder_side: 'כתפיים', shoulder_rear: 'כתפיים',
-  curl: 'יד קדמית', curl_incline_db: 'יד קדמית', hammer_curl: 'יד קדמית', bicep_short: 'יד קדמית', bicep_long: 'יד קדמית',
+  curl: 'יד קדמית', curl_cable: 'יד קדמית', curl_incline_db: 'יד קדמית', hammer_curl: 'יד קדמית', bicep_short: 'יד קדמית', bicep_long: 'יד קדמית',
   triceps_ext: 'יד אחורית', triceps_overhead: 'יד אחורית', triceps_pushdown: 'יד אחורית',
   tricep_long: 'יד אחורית', tricep_short: 'יד אחורית', tricep_mid: 'יד אחורית',
   squat: 'ארבע ראשי', goblet_squat: 'ארבע ראשי', split_squat: 'ישבן',
@@ -6671,6 +6699,7 @@ const WORKS_ON = {
   rear_delt_fly: 'כתף אחורית · גב עליון',
   curl: 'יד קדמית',
   curl_incline_db: 'יד קדמית · ראש ארוך, במתיחה',
+  curl_cable: 'יד קדמית',
   hammer_curl: 'יד קדמית · אמה',
   triceps_ext: 'יד אחורית · ראש צדדי ופנימי',
   triceps_pushdown: 'יד אחורית · ראש צדדי ופנימי',
@@ -7668,8 +7697,8 @@ document.getElementById('coachOverlay').addEventListener('click', (e) => {
 });
 
 // bump on every change that reaches the phone, and add a line to "History of changes" in CLAUDE.md
-const APP_VERSION = '1.82';
-const APP_VERSION_DATE = '23.12.2026';
+const APP_VERSION = '1.83';
+const APP_VERSION_DATE = '26.12.2026';
 document.getElementById('appVersion').textContent = `גרסה ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 async function init(){
@@ -7677,6 +7706,7 @@ async function init(){
   DAYS = buildDays(overrides);
   try { await applyBarDefaults(); } catch (e) { console.error(e); }
   try { await bulgarianOneDumbbell(); } catch (e) { console.error(e); }
+  try { await easeCurls(); } catch (e) { console.error(e); }
   try { buildExGroups(); await repairV157Merges(); } catch (e) { console.error(e); }
   try { await unifyPlan(); } catch (e) { console.error(e); }
   try { await repairSessionsFromSetLog(); } catch (e) { console.error(e); }
